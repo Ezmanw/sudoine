@@ -11,12 +11,13 @@
   sudoine config                     show settings
   sudoine config expire [TIME|off]   auto-disable the broker after TIME (30m, 2h, 1h30m, or off)
   sudoine config boot on|off         start the broker at boot (asks the password once, stored encrypted)
+  sudoine config legacy on|off       old sudoine way: run commands without the token (default off)
 
-Every request to the broker must carry the token. The password lives only in the broker's
+Every request to the broker must carry the token (unless legacy is on). The password lives only in the broker's
 memory; with boot on it is stored encrypted with the token (openssl AES-256).
 """
 import fcntl, getpass, hmac, json, os, pty, re, secrets, select, shutil, signal, socket
-import socketserver, struct, subprocess, sys, termios, threading
+import socketserver, struct, subprocess, sys, termios, threading, time
 
 # ---------------------------------------------------------------- paths
 def xdg_config():
@@ -77,6 +78,9 @@ def write_conf(c):
 def default_expire():
     return read_conf().get("expire_minutes")
 
+def legacy_on():
+    return bool(read_conf().get("legacy"))
+
 def parse_minutes(s):
     s = s.strip().lower()
     if s in ("off", "never", "none", "0"):
@@ -132,7 +136,7 @@ def connect():
         return None
 
 def request(s, obj):
-    obj["token"] = load_token()
+    obj["token"] = load_token(required=not legacy_on()) or ""
     s.sendall(json.dumps(obj).encode() + b"\n")
 
 # ---------------------------------------------------------------- client
@@ -181,6 +185,9 @@ def cmd_disable():
         print("sudoine: already disabled"); return 0
     request(s, {"op": "quit"})
     s.makefile("rb").read()      # returns when the broker closes the connection
+    for _ in range(100):         # wait until the socket is really gone
+        if not os.path.exists(sock_path()): break
+        time.sleep(0.05)
     print("sudoine: disabled"); return 0
 
 # ---------------------------------------------------------------- token command
@@ -240,7 +247,7 @@ def cmd_enable(argv):
         sys.exit("usage: sudoine enable [--timeout TIME]")
     if connect():
         print("sudoine: already enabled"); return 0
-    key = load_token()
+    key = load_token(required=not legacy_on())
     sudo = find_sudo()
     pw = bytearray(getpass.getpass(f"[sudoine] sudo password for {getpass.getuser()}: ").encode())
     if not verify_sudo(sudo, bytes(pw)):
@@ -251,7 +258,7 @@ def cmd_enable(argv):
 def cmd_start():
     if connect():
         print("sudoine: already enabled"); return 0
-    key = load_token()
+    key = load_token(required=not legacy_on())
     pw = decrypt_password()
     return launch(key, pw, find_sudo(), default_expire())
 
@@ -259,7 +266,7 @@ def cmd_serve_stored():
     """Foreground broker for systemd (boot start). No prompt, no fork."""
     if connect():
         sys.exit("sudoine: a broker is already running")
-    key = load_token()
+    key = load_token(required=not legacy_on())
     pw = decrypt_password()
     serve(key, bytes(pw), find_sudo(), default_expire(), None)
     return 0
@@ -325,6 +332,7 @@ def cmd_config(argv):
         if s: s.close()
         print(f"expire: {fmt_minutes(default_expire())}")
         print(f"boot start: {'on' if boot_is_on() else 'off'}")
+        print(f"legacy (no token): {'on' if legacy_on() else 'off'}")
         print(f"token: {'present' if load_token(False) else 'missing (run: sudoine token)'}")
         print(f"broker: {broker}")
         return 0
@@ -339,9 +347,19 @@ def cmd_config(argv):
         print(f"sudoine: auto-disable set to {fmt_minutes(c['expire_minutes'])}"
               " (used the next time the broker starts)")
         return 0
+    if argv[0] == "legacy" and len(argv) == 2 and argv[1] in ("on", "off"):
+        c = read_conf()
+        c["legacy"] = argv[1] == "on"
+        write_conf(c)
+        if argv[1] == "on":
+            print("sudoine: legacy on. Commands no longer need the token (anything running as you can use the broker)."
+                  " Restart the broker to apply: sudoine disable, then sudoine enable")
+        else:
+            print("sudoine: legacy off. The token is required again. Restart the broker to apply.")
+        return 0
     if argv[0] == "boot" and len(argv) == 2 and argv[1] in ("on", "off"):
         return boot_on() if argv[1] == "on" else (boot_off(), 0)[1]
-    sys.exit("usage: sudoine config [expire [TIME|off] | boot on|off]")
+    sys.exit("usage: sudoine config [expire [TIME|off] | boot on|off | legacy on|off]")
 
 # ---------------------------------------------------------------- broker
 BOOT = ("import os,sys,fcntl,termios;os.setsid();"
@@ -349,6 +367,7 @@ BOOT = ("import os,sys,fcntl,termios;os.setsid();"
 
 def serve(key, pw, sudo, minutes, ready_fd):
     live, lock = set(), threading.Lock()
+    legacy = legacy_on()        # read at broker start; change applies on the next start
 
     class Handler(socketserver.StreamRequestHandler):
         def handle(self):
@@ -360,7 +379,9 @@ def serve(key, pw, sudo, minutes, ready_fd):
                 req = json.loads(self.rfile.readline(1 << 20))
             except ValueError:
                 return
-            if not isinstance(req, dict) or not hmac.compare_digest(str(req.get("token", "")), key):
+            if not isinstance(req, dict):
+                return
+            if not legacy and not hmac.compare_digest(str(req.get("token", "")), key or ""):
                 return send(self.request, b"e", b"bad token (does it match: sudoine token?)")
             op = req.get("op")
             if op == "ping":

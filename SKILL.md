@@ -7,7 +7,8 @@ description: Run sudo/root commands (apt install, systemctl, editing /etc, etc.)
 
 `sudoine` lets you run commands as root. The user types their password once into a
 background broker (`sudoine enable`); you never see it. Every request to the broker
-carries a token from `~/.config/sudoine/token`, which the client reads by itself.
+carries a token from `~/.config/sudoine/token`, which the client reads by itself. Without the
+token the broker refuses commands, unless the user has turned on legacy mode.
 
 ## Use
 
@@ -38,10 +39,11 @@ sudoine config                    # show expire, boot start, token, broker state
 sudoine config expire 2h          # auto-disable the broker after 2h (30m, 1h30m, or off)
 sudoine config boot on            # start the broker at boot (asks the password once)
 sudoine config boot off           # remove the boot start and the stored password
+sudoine config legacy on|off      # old sudoine way: commands without the token (default off)
 sudoine enable --timeout 45m      # one-off expiry for this start
 sudoine token new                 # replace the token (broker must be disabled; turns boot off)
 ```
 
-- Do not run `sudoine config boot on`, `sudoine start`, or `sudoine token new` yourself.
+- Do not run `sudoine config boot on`, `sudoine config legacy on`, `sudoine start`, or `sudoine token new` yourself.
   They change what starts at boot or how the broker is unlocked. Ask the user.
 - The token is a secret. Never print, paste or copy the contents of the token file.

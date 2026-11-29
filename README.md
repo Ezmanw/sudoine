@@ -10,11 +10,12 @@ sudoine status
 sudoine disable                  # broker dies, password forgotten
 sudoine config expire 2h         # auto-disable after 2h (or: off)
 sudoine config boot on           # start at boot; password stored encrypted with the token
+sudoine config legacy on         # old way: commands need no token (default: off, token required)
 ```
 
 The password lives only in a background broker's memory. Each command runs `sudo` in its own
 pty, so many can run in parallel. The socket is `0600` in `$XDG_RUNTIME_DIR`, checks the
-caller's uid, and every request must carry the token (`~/.config/sudoine/token`, `0600`).
+caller's uid, and every request must carry the token (unless `config legacy on`) (`~/.config/sudoine/token`, `0600`).
 Commands get no stdin, so use non-interactive flags.
 
 With `config boot on` the password is stored encrypted (`openssl enc -aes-256-cbc -pbkdf2`)
